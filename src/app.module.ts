@@ -1,5 +1,5 @@
 import { Module } from '@nestjs/common';
-import { ConfigModule, ConfigService } from '@nestjs/config';
+import { ConfigModule } from '@nestjs/config';
 import { APP_GUARD } from '@nestjs/core';
 import { createObserveModule } from '@nestjs/observe';
 import { ThrottlerGuard, ThrottlerModule } from '@nestjs/throttler';
@@ -26,15 +26,16 @@ export const { ObserveModule, ObserveInstrument } = createObserveModule();
       serviceId: 'taskhive-api',
     }),
     ThrottlerModule.forRoot([{ ttl: 60_000, limit: 120 }]),
-    TypeOrmModule.forRootAsync({
-      inject: [ConfigService],
-      useFactory: (config: ConfigService) => ({
+    TypeOrmModule.forRoot({
         type: 'postgres' as const,
-        url: config.getOrThrow<string>('DATABASE_URL'),
+        host:process.env. DB_HOST,
+        password:process.env.DB_PASSWORD,
+username:process.env.DB_USER,
+port:Number(process.env.DB_PORT),
+database:'taskhive',
         autoLoadEntities: true,
         // Convenient in development. Switch to migrations before going to production.
-        synchronize: config.get('DB_SYNC') === 'true',
-      }),
+        synchronize: true
     }),
     UsersModule,
     AuthModule,
