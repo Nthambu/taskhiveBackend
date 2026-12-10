@@ -28,14 +28,14 @@ export const { ObserveModule, ObserveInstrument } = createObserveModule();
     ThrottlerModule.forRoot([{ ttl: 60_000, limit: 120 }]),
     TypeOrmModule.forRoot({
         type: 'postgres' as const,
-        host:process.env. DB_HOST,
-        password:process.env.DB_PASSWORD,
-username:process.env.DB_USER,
-port:Number(process.env.DB_PORT),
-database:'taskhive',
+        host: process.env.DB_HOST,
+        password: process.env.DB_PASSWORD,
+        username: process.env.DB_USER,
+        port: Number(process.env.DB_PORT),
+        database: process.env.DB_NAME ?? 'postgres',
+        ssl: process.env.DB_SSL !== 'false' ? { rejectUnauthorized: false } : false,
         autoLoadEntities: true,
-        // Convenient in development. Switch to migrations before going to production.
-        synchronize: true
+        synchronize: true,
     }),
     UsersModule,
     AuthModule,

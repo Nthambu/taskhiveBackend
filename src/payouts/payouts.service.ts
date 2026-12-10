@@ -2,36 +2,180 @@ import {
   BadRequestException,
   ConflictException,
   Injectable,
+  InternalServerErrorException,
   NotFoundException,
 } from '@nestjs/common';
 import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
+import axios, { type AxiosInstance } from 'axios';
 import { DataSource, Repository } from 'typeorm';
 import { LedgerType, PayoutStatus } from '../common/enums.js';
 import { normalizeKenyanPhone } from '../common/phone.js';
 import { User } from '../users/user.entity.js';
 import { LedgerEntry } from '../wallet/ledger-entry.entity.js';
 import { WalletService } from '../wallet/wallet.service.js';
+import {
+  ActivationPayment,
+  ActivationPaymentStatus,
+} from './activation-payment.entity.js';
 import { PayoutRequest } from './payout-request.entity.js';
 import type {
+  InitializePaymentDto,
   MarkPaidDto,
   RejectPayoutDto,
   RequestPayoutDto,
 } from './payouts.dto.js';
 
+/** Shape of a successful Paystack verify response. */
+interface PaystackVerifyData {
+  status: string; // "success" | "failed" | "abandoned" etc.
+  reference: string;
+  amount: number; // in kobo
+  customer: { email: string };
+}
+
 @Injectable()
 export class PayoutsService {
+  private readonly http: AxiosInstance;
+
   constructor(
     @InjectRepository(PayoutRequest)
     private readonly payouts: Repository<PayoutRequest>,
+    @InjectRepository(ActivationPayment)
+    private readonly activationRepo: Repository<ActivationPayment>,
     @InjectDataSource() private readonly ds: DataSource,
     private readonly wallet: WalletService,
-  ) {}
+  ) {
+    this.http = axios.create({
+      baseURL: 'https://api.paystack.co',
+      headers: {
+        Authorization: `Bearer ${process.env.PAYSTACK_SECRET_KEY ?? process.env.SEC_KEY}`,
+        'Content-Type': 'application/json',
+      },
+    });
+  }
+
+  // ── Activation payment ──────────────────────────────────────────────────
+
+  /**
+   * Step 1: Create a Paystack transaction for the one-time activation fee.
+   * Returns the authorization URL the frontend should redirect the user to.
+   */
+  async initializePayment(dto: InitializePaymentDto, user: User) {
+    if (user.activated) {
+      throw new ConflictException('Your account is already activated');
+    }
+
+    const amountKes = Number(process.env.ACTIVATION_AMOUNT_KES ?? process.env.ACTIVATION_AMOUNT ?? 500);
+
+    let paystackData: { authorization_url: string; reference: string };
+    try {
+      const { data } = await this.http.post<{
+        status: boolean;
+        data: { authorization_url: string; reference: string };
+      }>('/transaction/initialize', {
+        email: dto.email,
+        amount: amountKes * 100, // kobo
+        callback_url: process.env.FRONTEND_URL ?? process.env.FRONTENDURL,
+        metadata: { userId: user.id },
+      });
+      paystackData = data.data;
+    } catch (err: unknown) {
+      if (axios.isAxiosError(err)) {
+        const status = err.response?.status;
+        const body = err.response?.data;
+        throw new InternalServerErrorException(
+          `Paystack error (HTTP ${status}): ${JSON.stringify(body)}`,
+        );
+      }
+      throw new InternalServerErrorException(
+        `Unexpected error: ${String(err)}`,
+      );
+    }
+
+    const record = this.activationRepo.create({
+      userId: user.id,
+      reference: paystackData.reference,
+      authorizationUrl: paystackData.authorization_url,
+      amountKes,
+    });
+    await this.activationRepo.save(record);
+
+    return {
+      authorizationUrl: paystackData.authorization_url,
+      reference: paystackData.reference,
+      amountKes,
+    };
+  }
+
+  /**
+   * Step 2: After Paystack redirects back to the frontend, the frontend calls
+   * this endpoint with the reference. We verify on Paystack, then flip
+   * `user.activated = true` exactly once (idempotent if called twice).
+   */
+  async verifyPayment(reference: string, user: User) {
+    if (user.activated) {
+      return { activated: true, message: 'Account already activated' };
+    }
+
+    const record = await this.activationRepo.findOne({
+      where: { reference, userId: user.id },
+    });
+    if (!record) {
+      throw new NotFoundException('Payment record not found');
+    }
+    if (record.status === ActivationPaymentStatus.Success) {
+      // Should not reach here because user.activated would be true,
+      // but guard just in case of a data inconsistency.
+      return { activated: true, message: 'Payment already verified' };
+    }
+
+    let txData: PaystackVerifyData;
+    try {
+      const { data } = await this.http.get<{
+        status: boolean;
+        data: PaystackVerifyData;
+      }>(`/transaction/verify/${encodeURIComponent(reference)}`);
+      txData = data.data;
+    } catch (err) {
+      throw new InternalServerErrorException(
+        'Failed to verify transaction with Paystack',
+      );
+    }
+
+    if (txData.status !== 'success') {
+      record.status = ActivationPaymentStatus.Failed;
+      await this.activationRepo.save(record);
+      throw new BadRequestException(
+        `Payment has not been completed (status: ${txData.status})`,
+      );
+    }
+
+    // Run both updates in a single transaction so they are always in sync.
+    await this.ds.transaction(async (m) => {
+      record.status = ActivationPaymentStatus.Success;
+      await m.save(ActivationPayment, record);
+
+      await m
+        .getRepository(User)
+        .update({ id: user.id }, { activated: true });
+    });
+
+    return { activated: true, message: 'Account activated successfully' };
+  }
+
+  // ── M-Pesa payouts ───────────────────────────────────────────────────────
 
   /**
    * Debits the ledger immediately (inside a transaction that locks the user
    * row, so concurrent requests can't overspend) and queues the M-Pesa send.
    */
   async request(user: User, dto: RequestPayoutDto) {
+    if (!user.activated) {
+      throw new BadRequestException(
+        'You must activate your account before making a withdrawal',
+      );
+    }
+
     const min = this.wallet.minPayoutKes;
     if (dto.amountKes < min) {
       throw new BadRequestException(`Minimum withdrawal is KES ${min}`);
@@ -88,7 +232,7 @@ export class PayoutsService {
     });
   }
 
-  // ---- Admin -------------------------------------------------------------
+  // ── Admin ────────────────────────────────────────────────────────────────
 
   listPending() {
     return this.payouts.find({
@@ -109,7 +253,7 @@ export class PayoutsService {
     return this.payouts.save(payout);
   }
 
-  /** A failed or rejected payout returns the money to the worker's balance. */
+  /** A rejected payout returns the money to the worker's balance. */
   async reject(id: string, dto: RejectPayoutDto) {
     return this.ds.transaction(async (m) => {
       const payout = await m

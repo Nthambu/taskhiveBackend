@@ -20,6 +20,7 @@ export function toPublicUser(user: User) {
     phone: user.phone,
     role: user.role,
     qualified: user.qualified,
+    activated: user.activated,
     createdAt: user.createdAt,
   };
 }

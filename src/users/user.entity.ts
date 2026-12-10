@@ -36,6 +36,13 @@ export class User {
   @Column({ type: 'boolean', default: false })
   qualified: boolean;
 
+  /**
+   * True once the worker has paid the one-time activation fee via Paystack.
+   * The frontend uses this flag to decide which page to show after login/signup.
+   */
+  @Column({ type: 'boolean', default: false })
+  activated: boolean;
+
   @CreateDateColumn()
   createdAt: Date;
 }

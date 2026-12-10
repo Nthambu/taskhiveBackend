@@ -1,4 +1,5 @@
 import {
+  IsEmail,
   IsInt,
   IsOptional,
   IsString,
@@ -17,6 +18,12 @@ export class RequestPayoutDto {
   @IsString()
   @MaxLength(20)
   phone?: string;
+}
+
+/** Used by POST /payouts/initialize to start the activation-fee payment. */
+export class InitializePaymentDto {
+  @IsEmail()
+  email: string;
 }
 
 export class MarkPaidDto {
