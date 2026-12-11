@@ -2,6 +2,7 @@ import { Global, Module } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { APP_GUARD } from '@nestjs/core';
 import { JwtModule } from '@nestjs/jwt';
+import { PayoutsModule } from '../payouts/payouts.module.js';
 import { JwtAuthGuard, RolesGuard } from './auth.guards.js';
 import { AuthController } from './auth.controller.js';
 import { AuthService } from './auth.service.js';
@@ -9,6 +10,7 @@ import { AuthService } from './auth.service.js';
 @Global()
 @Module({
   imports: [
+    PayoutsModule,
     JwtModule.registerAsync({
       global: true,
       inject: [ConfigService],

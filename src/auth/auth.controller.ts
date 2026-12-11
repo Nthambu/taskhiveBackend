@@ -1,13 +1,17 @@
 import { Body, Controller, Get, Post } from '@nestjs/common';
 import { Throttle } from '@nestjs/throttler';
 import { CurrentUser, Public } from '../common/auth.decorators.js';
+import { PayoutsService } from '../payouts/payouts.service.js';
 import type { User } from '../users/user.entity.js';
 import { LoginDto, RegisterDto } from './auth.dto.js';
 import { AuthService, toPublicUser } from './auth.service.js';
 
 @Controller('auth')
 export class AuthController {
-  constructor(private readonly auth: AuthService) {}
+  constructor(
+    private readonly auth: AuthService,
+    private readonly payouts: PayoutsService,
+  ) {}
 
   @Public()
   @Throttle({ default: { limit: 5, ttl: 60_000 } })
@@ -24,7 +28,8 @@ export class AuthController {
   }
 
   @Get('me')
-  me(@CurrentUser() user: User) {
-    return toPublicUser(user);
+  async me(@CurrentUser() user: User) {
+    // Activates the account here if a pending Paystack payment has gone through.
+    return toPublicUser(await this.payouts.syncActivation(user));
   }
 }

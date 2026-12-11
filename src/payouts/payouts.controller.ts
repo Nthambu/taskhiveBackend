@@ -2,11 +2,16 @@ import {
   Body,
   Controller,
   Get,
+  Headers,
+  HttpCode,
   Param,
   ParseUUIDPipe,
   Post,
+  type RawBodyRequest,
+  Req,
 } from '@nestjs/common';
-import { CurrentUser, Roles } from '../common/auth.decorators.js';
+import type { Request } from 'express';
+import { CurrentUser, Public, Roles } from '../common/auth.decorators.js';
 import { Role } from '../common/enums.js';
 import type { User } from '../users/user.entity.js';
 import {
@@ -46,6 +51,21 @@ export class PayoutsController {
     @Body('reference') reference: string,
   ) {
     return this.service.verifyPayment(reference, user);
+  }
+
+  /**
+   * POST /payouts/paystack/webhook
+   * Paystack calls this on charge.success. Set the URL in the Paystack
+   * dashboard (Settings → API Keys & Webhooks).
+   */
+  @Public()
+  @HttpCode(200)
+  @Post('paystack/webhook')
+  paystackWebhook(
+    @Req() req: RawBodyRequest<Request>,
+    @Headers('x-paystack-signature') signature?: string,
+  ) {
+    return this.service.handlePaystackWebhook(req.rawBody, signature);
   }
 
   /** POST /payouts — request an M-Pesa withdrawal. */

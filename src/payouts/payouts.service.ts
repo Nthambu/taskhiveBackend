@@ -3,8 +3,11 @@ import {
   ConflictException,
   Injectable,
   InternalServerErrorException,
+  Logger,
   NotFoundException,
+  UnauthorizedException,
 } from '@nestjs/common';
+import { createHmac, timingSafeEqual } from 'node:crypto';
 import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
 import axios, { type AxiosInstance } from 'axios';
 import { DataSource, Repository } from 'typeorm';
@@ -36,6 +39,9 @@ interface PaystackVerifyData {
 @Injectable()
 export class PayoutsService {
   private readonly http: AxiosInstance;
+  private readonly logger = new Logger(PayoutsService.name);
+  private readonly paystackSecret =
+    process.env.PAYSTACK_SECRET_KEY ?? process.env.SEC_KEY;
 
   constructor(
     @InjectRepository(PayoutRequest)
@@ -48,7 +54,7 @@ export class PayoutsService {
     this.http = axios.create({
       baseURL: 'https://api.paystack.co',
       headers: {
-        Authorization: `Bearer ${process.env.PAYSTACK_SECRET_KEY ?? process.env.SEC_KEY}`,
+        Authorization: `Bearer ${this.paystackSecret}`,
         'Content-Type': 'application/json',
       },
     });
@@ -123,10 +129,90 @@ export class PayoutsService {
     if (!record) {
       throw new NotFoundException('Payment record not found');
     }
+
+    const result = await this.confirmActivationPayment(record);
+    if (result !== 'success') {
+      throw new BadRequestException(
+        `Payment has not been completed (status: ${result})`,
+      );
+    }
+    user.activated = true;
+    return { activated: true, message: 'Account activated successfully' };
+  }
+
+  /**
+   * Checks the user's pending activation payments with Paystack and activates
+   * the account if one of them has been paid. Used by GET /auth/me so the
+   * account activates even when the frontend never calls /payouts/verify.
+   * Never throws: a Paystack outage must not break /auth/me.
+   */
+  async syncActivation(user: User): Promise<User> {
+    if (user.activated) return user;
+
+    const pending = await this.activationRepo.find({
+      where: { userId: user.id, status: ActivationPaymentStatus.Pending },
+      order: { createdAt: 'DESC' },
+      take: 5,
+    });
+    for (const record of pending) {
+      try {
+        if ((await this.confirmActivationPayment(record)) === 'success') {
+          user.activated = true;
+          break;
+        }
+      } catch (err) {
+        this.logger.warn(
+          `Could not verify activation payment ${record.reference}: ${String(err)}`,
+        );
+      }
+    }
+    return user;
+  }
+
+  /**
+   * Paystack webhook. The signature is an HMAC-SHA512 of the raw body with
+   * the secret key. The transaction is still re-verified through the API.
+   */
+  async handlePaystackWebhook(rawBody: Buffer | undefined, signature?: string) {
+    const secret = this.paystackSecret;
+    if (!rawBody || !signature || !secret) {
+      throw new UnauthorizedException('Invalid webhook signature');
+    }
+    const expected = createHmac('sha512', secret).update(rawBody).digest('hex');
+    const a = Buffer.from(expected);
+    const b = Buffer.from(signature);
+    if (a.length !== b.length || !timingSafeEqual(a, b)) {
+      throw new UnauthorizedException('Invalid webhook signature');
+    }
+
+    const event = JSON.parse(rawBody.toString('utf8')) as {
+      event?: string;
+      data?: { reference?: string };
+    };
+    const reference = event.data?.reference;
+    if (event.event !== 'charge.success' || !reference) {
+      return { received: true };
+    }
+    const record = await this.activationRepo.findOne({ where: { reference } });
+    if (record) {
+      await this.confirmActivationPayment(record);
+    }
+    return { received: true };
+  }
+
+  /**
+   * Verifies one activation payment with Paystack. On success marks the
+   * payment and the user as activated in one transaction (safe to run more
+   * than once, and concurrently). Returns Paystack's transaction status.
+   */
+  private async confirmActivationPayment(
+    record: ActivationPayment,
+  ): Promise<string> {
     if (record.status === ActivationPaymentStatus.Success) {
-      // Should not reach here because user.activated would be true,
-      // but guard just in case of a data inconsistency.
-      return { activated: true, message: 'Payment already verified' };
+      await this.ds
+        .getRepository(User)
+        .update({ id: record.userId }, { activated: true });
+      return 'success';
     }
 
     let txData: PaystackVerifyData;
@@ -134,33 +220,43 @@ export class PayoutsService {
       const { data } = await this.http.get<{
         status: boolean;
         data: PaystackVerifyData;
-      }>(`/transaction/verify/${encodeURIComponent(reference)}`);
+      }>(`/transaction/verify/${encodeURIComponent(record.reference)}`);
       txData = data.data;
-    } catch (err) {
+    } catch {
       throw new InternalServerErrorException(
         'Failed to verify transaction with Paystack',
       );
     }
 
     if (txData.status !== 'success') {
-      record.status = ActivationPaymentStatus.Failed;
-      await this.activationRepo.save(record);
-      throw new BadRequestException(
-        `Payment has not been completed (status: ${txData.status})`,
-      );
+      // "abandoned" / "ongoing" can still be completed, so only a definite
+      // failure closes the record.
+      if (txData.status === 'failed' || txData.status === 'reversed') {
+        await this.activationRepo.update(
+          { id: record.id, status: ActivationPaymentStatus.Pending },
+          { status: ActivationPaymentStatus.Failed },
+        );
+      }
+      return txData.status;
     }
 
-    // Run both updates in a single transaction so they are always in sync.
-    await this.ds.transaction(async (m) => {
-      record.status = ActivationPaymentStatus.Success;
-      await m.save(ActivationPayment, record);
+    if (txData.amount < record.amountKes * 100) {
+      this.logger.error(
+        `Activation payment ${record.reference} underpaid: ${txData.amount} < ${record.amountKes * 100}`,
+      );
+      return 'underpaid';
+    }
 
+    await this.ds.transaction(async (m) => {
+      await m
+        .getRepository(ActivationPayment)
+        .update({ id: record.id }, { status: ActivationPaymentStatus.Success });
       await m
         .getRepository(User)
-        .update({ id: user.id }, { activated: true });
+        .update({ id: record.userId }, { activated: true });
     });
-
-    return { activated: true, message: 'Account activated successfully' };
+    record.status = ActivationPaymentStatus.Success;
+    return 'success';
   }
 
   // ── M-Pesa payouts ───────────────────────────────────────────────────────
