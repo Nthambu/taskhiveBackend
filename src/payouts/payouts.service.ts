@@ -81,7 +81,7 @@ export class PayoutsService {
       }>('/transaction/initialize', {
         email: dto.email,
         amount: amountKes * 100, // kobo
-        callback_url: process.env.FRONTEND_URL ?? process.env.FRONTENDURL,
+        callback_url: process.env.FRONTEND_CALL_BACK_URL ?? process.env.FRONTENDURL,
         metadata: { userId: user.id },
       });
       paystackData = data.data;
