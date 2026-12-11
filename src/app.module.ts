@@ -21,8 +21,11 @@ export const { ObserveModule, ObserveInstrument } = createObserveModule();
     // ConfigModule must come first so .env is loaded before the rest read process.env.
     ConfigModule.forRoot({ isGlobal: true }),
     ObserveModule.forRoot({
-      appKey: process.env.OBSERVE_APP_KEY ?? 'YOUR_APP_KEY',
-      appSecret: process.env.OBSERVE_APP_SECRET ?? 'YOUR_APP_SECRET',
+      // Sends nothing until the app is linked (OBSERVE_APP_KEY set).
+      enabled: Boolean(process.env.OBSERVE_APP_KEY),
+      appKey: process.env.OBSERVE_APP_KEY ?? '',
+      appSecret: process.env.OBSERVE_APP_SECRET ?? '',
+      http: { ignore: ['/api/v1/health'] },
       serviceId: 'taskhive-api',
     }),
     ThrottlerModule.forRoot([{ ttl: 60_000, limit: 120 }]),
@@ -35,7 +38,10 @@ export const { ObserveModule, ObserveInstrument } = createObserveModule();
         database: process.env.DB_NAME ?? 'postgres',
         ssl: process.env.DB_SSL !== 'false' ? { rejectUnauthorized: false } : false,
         autoLoadEntities: true,
-        synchronize: true,
+        // Auto-creates/alters tables from the entities. There are no migrations
+        // yet, so this stays on by default; set DB_SYNCHRONIZE=false once the
+        // schema is stable, since it can drop columns when entities change.
+        synchronize: process.env.DB_SYNCHRONIZE !== 'false',
     }),
     UsersModule,
     AuthModule,
