@@ -17,9 +17,9 @@ async function bootstrap() {
   app.enableShutdownHooks();
   app.use(helmet());
   app.setGlobalPrefix('api/v1');
-  // app.enableCors({
-  //   origin: (process.env.FRONTEND_ORIGIN ?? 'http://localhost:4200').split(','),
-  // });
+  app.enableCors({
+    origin: (process.env.FRONTEND_ORIGIN ?? 'http://localhost:4200').split(','),
+  });
   app.useGlobalPipes(
     new ValidationPipe({
       whitelist: true,
