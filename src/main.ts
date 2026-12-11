@@ -18,7 +18,12 @@ async function bootstrap() {
   app.use(helmet());
   app.setGlobalPrefix('api/v1');
   app.enableCors({
-    origin: (process.env.FRONTEND_ORIGIN ?? 'http://localhost:4200').split(','),
+    // Browsers send the Origin without a trailing slash or spaces, and CORS
+    // needs an exact match, so normalize what was configured.
+    origin: (process.env.FRONTEND_ORIGIN ?? 'http://localhost:4200')
+      .split(',')
+      .map((o) => o.trim().replace(/\/+$/, ''))
+      .filter(Boolean),
   });
   app.useGlobalPipes(
     new ValidationPipe({
