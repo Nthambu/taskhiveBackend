@@ -13,6 +13,7 @@ import { SeedService } from './seed/seed.service.js';
 import { SubmissionsModule } from './submissions/submissions.module.js';
 import { UsersModule } from './users/users.module.js';
 import { WalletModule } from './wallet/wallet.module.js';
+import { MailModule } from './mail/mail.module.js';
 
 export const { ObserveModule, ObserveInstrument } = createObserveModule();
 
@@ -43,6 +44,7 @@ export const { ObserveModule, ObserveInstrument } = createObserveModule();
         // schema is stable, since it can drop columns when entities change.
         synchronize: process.env.DB_SYNCHRONIZE !== 'false',
     }),
+    MailModule,
     UsersModule,
     AuthModule,
     QualificationModule,

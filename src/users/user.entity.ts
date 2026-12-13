@@ -43,6 +43,17 @@ export class User {
   @Column({ type: 'boolean', default: false })
   activated: boolean;
 
+  /** bcrypt hash of the current password-reset code; null when none is open. */
+  @Column({ type: 'varchar', length: 100, nullable: true })
+  otpHash: string | null;
+
+  @Column({ type: 'timestamp', nullable: true })
+  otpExpiresAt: Date | null;
+
+  /** Wrong codes entered for the current OTP; it is burned after 5. */
+  @Column({ type: 'int', default: 0 })
+  otpAttempts: number;
+
   @CreateDateColumn()
   createdAt: Date;
 }
